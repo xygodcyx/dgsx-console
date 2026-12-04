@@ -1,0 +1,25 @@
+export default defineNuxtConfig({
+  compatibilityDate: '2025-07-15',
+  ssr: false,
+  devtools: { enabled: false },
+  css: ['~/assets/css/main.css'],
+  app: {
+    head: {
+      title: '实习签到控制台',
+      htmlAttrs: { lang: 'zh-CN' },
+      meta: [
+        { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
+        { name: 'color-scheme', content: 'light dark' },
+        { name: 'theme-color', content: '#f3f2ee' },
+        { name: 'description', content: '超星实习签到管理台（个人使用）' },
+      ],
+    },
+  },
+  nitro: {
+    // 单个浏览器会话对应一个服务端会话，无需额外 CORS 配置
+    routeRules: {},
+  },
+  runtimeConfig: {
+    sessionTtlDays: 7,
+  },
+})
