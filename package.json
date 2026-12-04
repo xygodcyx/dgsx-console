@@ -8,6 +8,10 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
+    "deploy": "bash scripts/deploy.sh",
+    "pm2:start": "pm2 startOrRestart ecosystem.config.cjs --update-env",
+    "pm2:stop": "pm2 stop ecosystem.config.cjs",
+    "pm2:logs": "pm2 logs dgsx-console",
     "verify:mock": "node scripts/mock-verify.mjs",
     "verify:auto": "node scripts/auto-sign-check.mjs",
     "verify:mail": "node scripts/mail-check.mjs"
