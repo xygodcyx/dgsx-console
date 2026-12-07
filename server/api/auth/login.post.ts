@@ -1,8 +1,9 @@
 import type { CookieRecord, DgsxState } from '../../../shared/types'
+import { ensureAccount } from '../../utils/accounts'
 import { CookieJar } from '../../utils/cookie-jar'
 import { fetchUserInfo, passportLoginPassword } from '../../utils/chaoxing'
 import { enterDgsx } from '../../utils/dgsx'
-import { ensureSession, touchSession } from '../../utils/session'
+import { bindAuthenticatedSession } from '../../utils/session'
 import { extractClientIp } from '../../utils/upstream'
 
 interface LoginBody {
@@ -18,29 +19,21 @@ export default defineEventHandler(async (event) => {
     return { ok: false, message: '请输入学习通账号和密码' }
   }
 
-  const session = ensureSession(event)
-  const clientIp = extractClientIp(event) ?? session.clientIp
-  if (clientIp) session.clientIp = clientIp
+  const clientIp = extractClientIp(event)
   const freshCookies: CookieRecord[] = []
   const jar = new CookieJar(freshCookies, clientIp)
 
   try {
     const login = await passportLoginPassword(jar, uname, password)
     if (!login.ok) {
-      touchSession(session)
       return { ok: false, message: login.message ?? '登录失败' }
     }
-    session.cookies.splice(0, session.cookies.length, ...freshCookies)
-    // 后续 fetchUserInfo / enterDgsx 写入的新 Cookie 直接同步回 session.cookies
-    jar.cookies = session.cookies
-    touchSession(session)
     if (login.containTwoFactorLogin) {
-      return { ok: false, message: '这个账号开启了双因子登录，请改用二维码扫码登录。' }
+      return { ok: false, message: '这个账号开启了双因子登录，请改用 Cookie 导入、浏览器登录或扫码登录。' }
     }
 
     const user = await fetchUserInfo(jar)
-    session.user = user
-    touchSession(session)
+    await ensureAccount(user)
 
     // 登录成功后顺手打通实习系统，失败不阻塞登录
     let dgsx: DgsxState
@@ -60,8 +53,13 @@ export default defineEventHandler(async (event) => {
         lastError: error instanceof Error ? error.message : String(error),
       }
     }
-    session.dgsx = dgsx
-    touchSession(session)
+
+    bindAuthenticatedSession(event, {
+      cookies: freshCookies,
+      user,
+      dgsx,
+      clientIp,
+    })
 
     return { ok: true, user, dgsx }
   } catch (error) {

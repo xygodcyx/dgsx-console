@@ -7,6 +7,7 @@ import type {
   DgsxState,
   GeoPlace,
   MeResponse,
+  SavedAccountSummary,
 } from '../../shared/types'
 import { convertCoord, bd09ToWgs84, formatCoord, haversineMeters, parseLngLat } from '../../shared/geo'
 
@@ -18,6 +19,13 @@ const error = ref('')
 const tip = ref('')
 const mobileTab = ref<'checkin' | 'automation'>('checkin')
 const confirmOpen = ref(false)
+const accountModalOpen = ref(false)
+const savedAccounts = ref<SavedAccountSummary[]>([])
+const accountSwitchingKey = ref('')
+const accountRemovingKey = ref('')
+const aliasEditingKey = ref('')
+const aliasDraft = ref('')
+const aliasSaving = ref(false)
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -143,7 +151,10 @@ const allowOffset = computed(() => Number(fields.value?.allowOffset || 2000))
 const randomOffsetLimit = computed(() => Math.max(1, Math.min(allowOffset.value - 1, 1999)))
 const overOffset = computed(() => distance.value != null && distance.value > allowOffset.value)
 
-const userDisplayName = computed(() => me.value.user?.realname || me.value.user?.uname || '已登录')
+const currentAccount = computed(() => savedAccounts.value.find((a) => a.isCurrent) ?? null)
+const userDisplayName = computed(
+  () => currentAccount.value?.alias || me.value.user?.realname || me.value.user?.uname || '已登录',
+)
 const userInitial = computed(() => userDisplayName.value.slice(0, 1).toUpperCase())
 
 const mailStatusText = computed(() => {
@@ -162,8 +173,149 @@ const mailBadgeClass = computed(() => {
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (confirmOpen.value) confirmOpen.value = false
+    else if (accountModalOpen.value) accountModalOpen.value = false
     else if (editing.value) editing.value = false
   }
+}
+
+async function loadSavedAccounts() {
+  try {
+    const res = await $fetch<{ ok: boolean; accounts?: SavedAccountSummary[] }>('/api/accounts')
+    if (res.ok) savedAccounts.value = res.accounts ?? []
+  } catch {
+    // 忽略账号列表加载失败
+  }
+}
+
+function openAccountModal() {
+  aliasEditingKey.value = ''
+  aliasDraft.value = ''
+  accountModalOpen.value = true
+  void loadSavedAccounts()
+}
+
+function accountTitle(acc: SavedAccountSummary): string {
+  return acc.alias || acc.realname || acc.uname || `UID ${acc.uid}`
+}
+
+function startEditAlias(acc: SavedAccountSummary) {
+  aliasEditingKey.value = acc.key
+  aliasDraft.value = acc.alias ?? ''
+}
+
+async function saveAlias(acc: SavedAccountSummary) {
+  if (aliasSaving.value) return
+  aliasSaving.value = true
+  try {
+    const res = await $fetch<{ ok: boolean; alias?: string; message?: string }>('/api/accounts/alias', {
+      method: 'POST',
+      body: { key: acc.key, alias: aliasDraft.value },
+    })
+    if (!res.ok) {
+      error.value = res.message ?? '保存备注失败'
+      return
+    }
+    aliasEditingKey.value = ''
+    await loadSavedAccounts()
+    showTip(res.alias ? `备注已更新为「${res.alias}」` : '已清除账号备注')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    aliasSaving.value = false
+  }
+}
+
+async function switchAccount(acc: SavedAccountSummary) {
+  if (acc.isCurrent) {
+    accountModalOpen.value = false
+    return
+  }
+  if (accountSwitchingKey.value) return
+  accountSwitchingKey.value = acc.key
+  error.value = ''
+  if (settingsTimer) {
+    clearTimeout(settingsTimer)
+    settingsTimer = null
+  }
+  suppressSave.value = true
+  settingsLoaded.value = false
+  try {
+    const res = await $fetch<{ ok: boolean; me?: MeResponse; message?: string }>('/api/accounts/switch', {
+      method: 'POST',
+      body: { key: acc.key },
+    })
+    if (!res.ok || !res.me?.authenticated) {
+      error.value = res.message ?? '切换账号失败'
+      return
+    }
+
+    // 重置上一账号的界面状态，避免串号或触发旧值自动保存
+    menus.value = []
+    activePcid.value = ''
+    fields.value = null
+    workPoint.value = null
+    address.value = ''
+    shouldSignAddress.value = ''
+    remark.value = ''
+    preview.value = null
+    result.value = null
+    mailMessage.value = ''
+    pendingRestore.value = null
+    autoSign.value = null
+    nextRun.value = null
+
+    me.value = res.me
+    accountModalOpen.value = false
+    loading.value = true
+    await Promise.all([loadSavedAccounts(), loadSettings()])
+    if (me.value.dgsx?.entered) {
+      await loadTasks()
+    }
+    showTip(`已切换至账号：${accountTitle(acc)}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loading.value = false
+    suppressSave.value = false
+    accountSwitchingKey.value = ''
+  }
+}
+
+async function removeAccount(acc: SavedAccountSummary) {
+  if (accountRemovingKey.value) return
+  accountRemovingKey.value = acc.key
+  error.value = ''
+  try {
+    const res = await $fetch<{ ok: boolean; clearedCurrent?: boolean; message?: string }>('/api/accounts/remove', {
+      method: 'POST',
+      body: { key: acc.key },
+    })
+    if (!res.ok) {
+      error.value = res.message ?? '移除会话失败'
+      return
+    }
+    await loadSavedAccounts()
+    if (res.clearedCurrent) {
+      const next = savedAccounts.value[0]
+      if (next) {
+        await switchAccount(next)
+      } else {
+        accountModalOpen.value = false
+        await navigateTo('/login')
+      }
+      return
+    }
+    showTip(`已移除 ${accountTitle(acc)} 的服务端会话`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    accountRemovingKey.value = ''
+  }
+}
+
+async function addNewAccount() {
+  accountModalOpen.value = false
+  await navigateTo('/login?add=1')
 }
 
 onMounted(async () => {
@@ -175,8 +327,10 @@ onMounted(async () => {
       await navigateTo('/login')
       return
     }
-    await loadSettings()
-    await loadTasks()
+    await Promise.all([loadSavedAccounts(), loadSettings()])
+    if (res.dgsx?.entered) {
+      await loadTasks()
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -832,11 +986,33 @@ const coordPlaceholder = computed(() => {
         </div>
 
         <div class="topbar-right">
-          <div v-if="me.user" class="user-pill desktop-only">
+          <button
+            v-if="me.user"
+            type="button"
+            class="user-pill user-pill-btn desktop-only"
+            title="点击切换或管理多账号"
+            @click="openAccountModal"
+          >
             <img v-if="me.user.photoUrl" :src="me.user.photoUrl" alt="" class="user-avatar" />
             <span v-else class="user-avatar-fallback">{{ userInitial }}</span>
             <span class="truncate">{{ userDisplayName }}</span>
-          </div>
+            <span v-if="savedAccounts.length > 1" class="user-pill-count tnum">{{ savedAccounts.length }}</span>
+            <svg class="icon icon-sm muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+
+          <button
+            v-if="me.user"
+            type="button"
+            class="icon-btn mobile-only"
+            title="切换账号"
+            aria-label="切换账号"
+            @click="openAccountModal"
+          >
+            <img v-if="me.user.photoUrl" :src="me.user.photoUrl" alt="" class="user-avatar" />
+            <span v-else class="user-avatar-fallback">{{ userInitial }}</span>
+          </button>
 
           <button
             type="button"
@@ -945,7 +1121,8 @@ const coordPlaceholder = computed(() => {
             <span class="banner-content">{{ me.dgsx.lastError }}</span>
           </div>
 
-          <div class="mobile-only" style="justify-content: flex-end">
+          <div class="row" style="justify-content: flex-end; gap: 8px">
+            <button type="button" class="btn btn-sm" @click="openAccountModal">切换 / 添加账号</button>
             <button type="button" class="btn btn-sm btn-danger" @click="logout">退出当前账号</button>
           </div>
         </div>
@@ -1145,7 +1322,10 @@ const coordPlaceholder = computed(() => {
                 <div style="font-weight: 650; font-size: 13.5px">{{ userDisplayName }}</div>
                 <div class="muted mono" style="font-size: 11.5px">UID {{ me.user.uid }} · FID {{ me.user.fid }}</div>
               </div>
-              <button type="button" class="btn btn-sm btn-danger" @click="logout">退出</button>
+              <div class="row" style="gap: 6px; flex-shrink: 0">
+                <button type="button" class="btn btn-sm" @click="openAccountModal">切换</button>
+                <button type="button" class="btn btn-sm btn-danger" @click="logout">退出</button>
+              </div>
             </div>
           </div>
         </section>
@@ -1609,6 +1789,110 @@ const coordPlaceholder = computed(() => {
             <span v-if="submitLoading" class="spinner" />
             确认提交签到
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Multi-Account Switcher Modal / Mobile Bottom Sheet -->
+    <div v-if="accountModalOpen" class="modal-backdrop" @click.self="accountModalOpen = false">
+      <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+        <div class="modal-handle" />
+        <div class="modal-head">
+          <div class="card-title-group">
+            <h2 id="account-modal-title" class="card-title">多账号切换</h2>
+            <p class="card-desc">各账号独立保存登录 Cookie、岗位坐标与每日自动签到计划</p>
+          </div>
+          <button type="button" class="icon-btn" aria-label="关闭窗口" @click="accountModalOpen = false">×</button>
+        </div>
+
+        <div class="modal-body stack">
+          <div v-if="savedAccounts.length === 0" class="muted" style="text-align: center; padding: 18px 0">
+            暂无已保存账号会话
+          </div>
+
+          <div v-else class="account-list">
+            <div v-for="acc in savedAccounts" :key="acc.key" class="account-item" :class="{ active: acc.isCurrent }">
+              <div class="account-item-main">
+                <img v-if="acc.photoUrl" :src="acc.photoUrl" alt="" class="user-avatar" style="width: 34px; height: 34px" />
+                <span v-else class="user-avatar-fallback" style="width: 34px; height: 34px; font-size: 13px">
+                  {{ accountTitle(acc).slice(0, 1).toUpperCase() }}
+                </span>
+
+                <div class="account-meta">
+                  <div class="account-name-row">
+                    <span class="account-name">{{ accountTitle(acc) }}</span>
+                    <span v-if="acc.isCurrent" class="badge badge-blue">当前</span>
+                    <span v-if="acc.dgsxEntered" class="badge badge-ok">已接入实习</span>
+                    <span v-else class="badge badge-warn">待接入</span>
+                    <span
+                      v-if="acc.autoSignEnabled && acc.autoSignArmed && !acc.autoSignPaused"
+                      class="badge badge-ok"
+                    >
+                      自动签到就绪
+                    </span>
+                  </div>
+                  <div class="account-sub mono">
+                    <span v-if="acc.alias && (acc.realname || acc.uname)">{{ acc.realname || acc.uname }} · </span>
+                    UID {{ acc.uid }} · FID {{ acc.fid }}
+                  </div>
+                </div>
+
+                <div class="account-actions">
+                  <button
+                    v-if="!acc.isCurrent"
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    :disabled="Boolean(accountSwitchingKey)"
+                    @click="switchAccount(acc)"
+                  >
+                    <span v-if="accountSwitchingKey === acc.key" class="spinner" />
+                    切换
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    @click="aliasEditingKey === acc.key ? (aliasEditingKey = '') : startEditAlias(acc)"
+                  >
+                    备注
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    title="移除该账号的服务端会话（停止其自动签到）"
+                    :disabled="Boolean(accountRemovingKey)"
+                    @click="removeAccount(acc)"
+                  >
+                    <span v-if="accountRemovingKey === acc.key" class="spinner" />
+                    移除
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="aliasEditingKey === acc.key" class="account-alias-row">
+                <input
+                  v-model="aliasDraft"
+                  class="input"
+                  style="height: 32px; font-size: 12.5px"
+                  placeholder="输入备注名（留空可清除）"
+                  maxlength="32"
+                  @keydown.enter.prevent="saveAlias(acc)"
+                />
+                <button type="button" class="btn btn-sm btn-primary" :disabled="aliasSaving" @click="saveAlias(acc)">
+                  保存
+                </button>
+                <button type="button" class="btn btn-sm" @click="aliasEditingKey = ''">取消</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="field-hint">
+            「移除」会删除该账号在服务端的登录 Cookie 并停止其自动签到；「添加新账号」会保留现有全部账号会话。
+          </p>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="accountModalOpen = false">关闭</button>
+          <button type="button" class="btn btn-primary" @click="addNewAccount">+ 添加新账号</button>
         </div>
       </div>
     </div>

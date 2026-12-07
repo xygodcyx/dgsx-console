@@ -1,8 +1,9 @@
 import type { DgsxState } from '../../../shared/types'
+import { ensureAccount } from '../../utils/accounts'
 import { CookieJar, parseImportedCookies } from '../../utils/cookie-jar'
 import { fetchUserInfo } from '../../utils/chaoxing'
 import { enterDgsx, probeDgsx } from '../../utils/dgsx'
-import { ensureSession, touchSession } from '../../utils/session'
+import { bindAuthenticatedSession } from '../../utils/session'
 import { extractClientIp } from '../../utils/upstream'
 
 interface CookieLoginBody {
@@ -24,23 +25,18 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  const session = ensureSession(event)
-  const clientIp = extractClientIp(event) ?? session.clientIp
-  if (clientIp) session.clientIp = clientIp
-
+  const clientIp = extractClientIp(event)
   const freshCookies = parsed.cookies.map((c) => ({ ...c }))
   const jar = new CookieJar(freshCookies, clientIp)
 
   try {
     const user = await fetchUserInfo(jar)
-    session.cookies.splice(0, session.cookies.length, ...freshCookies)
-    jar.cookies = session.cookies
-    session.user = user
-    touchSession(session)
+    await ensureAccount(user)
 
     let dgsx: DgsxState
     try {
       // 若直接粘贴了 *.dgsx.chaoxing.com 的 cURL，先探活当前会话
+      let directOk = false
       if (parsed.sourceHost?.endsWith('.dgsx.chaoxing.com')) {
         const directBase = `https://${parsed.sourceHost}`
         const directProbe = await probeDgsx(jar, directBase)
@@ -52,20 +48,20 @@ export default defineEventHandler(async (event) => {
             baseUrl: directBase,
             attempts: [{ name: '直连已导入实习会话', ok: true, detail: directProbe.detail }],
           }
-          session.dgsx = dgsx
-          touchSession(session)
-          return { ok: true, user, dgsx, importedCount: parsed.cookies.length, format: parsed.format }
+          directOk = true
         }
       }
 
-      const entered = await enterDgsx(jar, user.fid)
-      dgsx = {
-        entered: entered.ok,
-        enteredAt: entered.ok ? Date.now() : undefined,
-        strategy: entered.strategy,
-        baseUrl: entered.baseUrl,
-        attempts: entered.attempts,
-        lastError: entered.ok ? undefined : entered.message,
+      if (!directOk) {
+        const entered = await enterDgsx(jar, user.fid)
+        dgsx = {
+          entered: entered.ok,
+          enteredAt: entered.ok ? Date.now() : undefined,
+          strategy: entered.strategy,
+          baseUrl: entered.baseUrl,
+          attempts: entered.attempts,
+          lastError: entered.ok ? undefined : entered.message,
+        }
       }
     } catch (error) {
       dgsx = {
@@ -74,11 +70,15 @@ export default defineEventHandler(async (event) => {
       }
     }
 
-    session.dgsx = dgsx
-    touchSession(session)
-    return { ok: true, user, dgsx, importedCount: parsed.cookies.length, format: parsed.format }
+    bindAuthenticatedSession(event, {
+      cookies: freshCookies,
+      user,
+      dgsx: dgsx!,
+      clientIp,
+    })
+
+    return { ok: true, user, dgsx: dgsx!, importedCount: parsed.cookies.length, format: parsed.format }
   } catch (error) {
-    touchSession(session)
     const baseMsg = error instanceof Error ? error.message : String(error)
     if (parsed.missingAuthNames.length > 0) {
       return {

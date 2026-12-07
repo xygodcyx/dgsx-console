@@ -9,6 +9,7 @@
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
     "deploy": "bash scripts/deploy.sh",
+    "playwright:install": "npx playwright install chromium",
     "pm2:start": "pm2 startOrRestart ecosystem.config.cjs --update-env",
     "pm2:stop": "pm2 stop ecosystem.config.cjs",
     "pm2:logs": "pm2 logs dgsx-console",
@@ -21,6 +22,7 @@
     "leaflet": "^1.9.4",
     "nodemailer": "^10.6.3",
     "nuxt": "^4.7.1",
+    "playwright": "1.58.2",
     "vue": "^3.5.47",
     "vue-router": "^4.5.1"
   },

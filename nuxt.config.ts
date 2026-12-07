@@ -18,6 +18,10 @@ export default defineNuxtConfig({
   nitro: {
     // 单个浏览器会话对应一个服务端会话，无需额外 CORS 配置
     routeRules: {},
+    rollupConfig: {
+      // playwright 按需动态加载，避免打包进 Nitro bundle
+      external: ['playwright', 'playwright-core'],
+    },
   },
   runtimeConfig: {
     sessionTtlDays: 7,

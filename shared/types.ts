@@ -176,9 +176,36 @@ export interface AccountRecord {
   fid: string
   uname: string
   realname?: string
+  /** 用户自定义备注名（优先于 realname / uname 展示） */
+  alias?: string
   photoUrl?: string
   settings: RememberedSettings
   autoSign: AutoSignState
   mail: MailSettings
   updatedAt: string
+}
+
+export interface SavedAccountSummary {
+  key: string
+  sessionId: string
+  uid: string
+  fid: string
+  uname: string
+  realname?: string
+  alias?: string
+  photoUrl?: string
+  dgsxEntered: boolean
+  autoSignEnabled: boolean
+  autoSignArmed: boolean
+  autoSignPaused: boolean
+  updatedAt: number
+  isCurrent: boolean
+}
+
+export interface PlaywrightStatus {
+  available: boolean
+  browserInstalled: boolean
+  hasDisplay: boolean
+  executablePath?: string
+  reason?: string
 }

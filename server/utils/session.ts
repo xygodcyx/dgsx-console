@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { H3Event } from 'h3'
-import type { MeResponse, SessionRecord } from '../../shared/types'
+import type { ChaoxingUser, CookieRecord, DgsxState, MeResponse, SavedAccountSummary, SessionRecord } from '../../shared/types'
+import { accountKey, listAccounts } from './accounts'
 
 export const SESSION_COOKIE = 'dgsx_sid'
 const TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -97,17 +98,142 @@ export function sessionFromEvent(event: H3Event): SessionRecord | null {
   return session
 }
 
-export function ensureSession(event: H3Event): SessionRecord {
-  const existing = sessionFromEvent(event)
-  if (existing) return existing
-  const session = createSession()
-  setCookie(event, SESSION_COOKIE, session.id, {
+export function attachSessionCookie(event: H3Event, sessionId: string): void {
+  setCookie(event, SESSION_COOKIE, sessionId, {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
     maxAge: TTL_MS / 1000,
   })
+}
+
+export function ensureSession(event: H3Event): SessionRecord {
+  const existing = sessionFromEvent(event)
+  if (existing) return existing
+  const session = createSession()
+  attachSessionCookie(event, session.id)
   return session
+}
+
+/**
+ * 登录成功后绑定会话（多账号安全）：
+ * - 若当前浏览器会话属于另一个账号，则保留原账号会话不动，另建/复用目标账号会话，避免覆盖原账号的自动签到态
+ * - 自动清理同一账号（fid:uid）的重复旧会话，确保切换列表与自动签到始终使用最新登录态
+ */
+export function bindAuthenticatedSession(
+  event: H3Event,
+  params: {
+    cookies: CookieRecord[]
+    user: ChaoxingUser
+    dgsx?: DgsxState
+    clientIp?: string
+  },
+): SessionRecord {
+  const map = loadCache()
+  const targetKey = accountKey(params.user)
+  const currentId = getCookie(event, SESSION_COOKIE)
+  const current = findSession(currentId)
+
+  let target: SessionRecord | null = null
+  if (current && (!current.user || accountKey(current.user) === targetKey)) {
+    target = current
+  } else {
+    // 查找该账号是否已有历史会话可原地刷新，否则新建独立会话
+    const existing = [...map.values()]
+      .filter((s) => s.user && accountKey(s.user) === targetKey)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    target = existing ?? createSession()
+  }
+
+  const now = Date.now()
+  target.cookies = params.cookies.map((c) => ({ ...c }))
+  target.user = params.user
+  target.dgsx = params.dgsx
+  if (params.clientIp) target.clientIp = params.clientIp
+  target.qr = undefined
+  target.updatedAt = now
+  map.set(target.id, target)
+
+  // 清理同账号的其它过期/重复会话
+  for (const [id, s] of map.entries()) {
+    if (id !== target.id && s.user && accountKey(s.user) === targetKey) {
+      map.delete(id)
+    }
+  }
+
+  attachSessionCookie(event, target.id)
+  schedulePersist()
+  return target
+}
+
+export function findSessionByAccountKey(key: string): SessionRecord | null {
+  const now = Date.now()
+  const matched = allSessions()
+    .filter((s) => s.user && accountKey(s.user) === key && now - s.updatedAt < TTL_MS)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+  return matched[0] ?? null
+}
+
+export function removeAccountSessions(
+  key: string,
+  event?: H3Event,
+): { removed: number; clearedCurrent: boolean } {
+  const map = loadCache()
+  const currentId = event ? getCookie(event, SESSION_COOKIE) : undefined
+  let removed = 0
+  let clearedCurrent = false
+  for (const [id, s] of map.entries()) {
+    if (s.user && accountKey(s.user) === key) {
+      map.delete(id)
+      removed += 1
+      if (currentId && id === currentId) clearedCurrent = true
+    }
+  }
+  if (removed > 0) schedulePersist()
+  if (clearedCurrent && event) clearSessionCookie(event)
+  return { removed, clearedCurrent }
+}
+
+/** 列出服务端当前仍有效的所有已登录账号（按 fid:uid 去重，合并账户备注与自动签到状态） */
+export async function listSavedAccounts(currentSessionId?: string): Promise<SavedAccountSummary[]> {
+  const now = Date.now()
+  const byKey = new Map<string, SessionRecord>()
+  for (const s of allSessions()) {
+    if (!s.user || !s.user.uid) continue
+    if (now - s.updatedAt >= TTL_MS) continue
+    const key = accountKey(s.user)
+    const prev = byKey.get(key)
+    if (!prev || s.updatedAt > prev.updatedAt) {
+      byKey.set(key, s)
+    }
+  }
+
+  const accountRecords = await listAccounts()
+  const accountMap = new Map(accountRecords.map((a) => [a.key, a]))
+
+  const list: SavedAccountSummary[] = []
+  for (const [key, s] of byKey.entries()) {
+    const user = s.user!
+    const acc = accountMap.get(key)
+    list.push({
+      key,
+      sessionId: s.id,
+      uid: user.uid,
+      fid: user.fid,
+      uname: user.uname || acc?.uname || '',
+      realname: user.realname || acc?.realname,
+      alias: acc?.alias,
+      photoUrl: user.photoUrl || acc?.photoUrl,
+      dgsxEntered: Boolean(s.dgsx?.entered),
+      autoSignEnabled: acc?.autoSign.enabled ?? true,
+      autoSignArmed: acc?.autoSign.armed ?? false,
+      autoSignPaused: acc?.autoSign.paused ?? false,
+      updatedAt: s.updatedAt,
+      isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
+    })
+  }
+
+  return list.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 export function touchSession(session: SessionRecord): void {

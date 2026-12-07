@@ -100,6 +100,26 @@ export async function getAccount(user: Pick<ChaoxingUser, 'fid' | 'uid'>): Promi
   return all[accountKey(user)] ?? null
 }
 
+export async function getAccountByKey(key: string): Promise<AccountRecord | null> {
+  const all = await load()
+  return all[key] ?? null
+}
+
+export async function setAccountAlias(key: string, alias: string, fallbackUser?: ChaoxingUser): Promise<AccountRecord | null> {
+  const all = await load()
+  let record = all[key]
+  if (!record && fallbackUser) {
+    record = blank(fallbackUser)
+    all[key] = record
+  }
+  if (!record) return null
+  const cleaned = alias.trim().replace(/\s+/g, ' ').slice(0, 32)
+  record.alias = cleaned || undefined
+  record.updatedAt = new Date().toISOString()
+  persistSoon()
+  return record
+}
+
 export async function ensureAccount(user: ChaoxingUser): Promise<AccountRecord> {
   const all = await load()
   const key = accountKey(user)

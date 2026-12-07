@@ -2,31 +2,29 @@ import { randomBytes } from 'node:crypto'
 import type { CookieRecord } from '../../../shared/types'
 import { CookieJar } from '../../utils/cookie-jar'
 import { qrStart } from '../../utils/chaoxing'
-import { ensureSession, touchSession } from '../../utils/session'
+import { putPendingQr } from '../../utils/qr-store'
 import { extractClientIp } from '../../utils/upstream'
 
 export default defineEventHandler(async (event) => {
-  const session = ensureSession(event)
-  const clientIp = extractClientIp(event) ?? session.clientIp
-  if (clientIp) session.clientIp = clientIp
-  // 发起新一轮扫码登录时使用干净的 CookieJar，避免残留的 Chaoxing Cookie 触发登录页重定向循环
+  const clientIp = extractClientIp(event)
+  // 扫码登录过程放在独立的临时池里，不覆盖当前已登录用户的会话（支持多账号添加）
   const freshCookies: CookieRecord[] = []
   const jar = new CookieJar(freshCookies, clientIp)
   try {
     const started = await qrStart(jar)
-    session.cookies.splice(0, session.cookies.length, ...freshCookies)
-    session.qr = {
-      key: randomBytes(8).toString('hex'),
+    const key = randomBytes(8).toString('hex')
+    putPendingQr({
+      key,
       uuid: started.uuid,
       enc: started.enc,
       image: started.image,
+      cookies: freshCookies,
+      clientIp,
       createdAt: Date.now(),
       status: 'waiting',
-    }
-    touchSession(session)
-    return { ok: true, key: session.qr.key, image: session.qr.image, uuid: started.uuid }
+    })
+    return { ok: true, key, image: started.image, uuid: started.uuid }
   } catch (error) {
-    touchSession(session)
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
 })
