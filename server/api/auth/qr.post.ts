@@ -1,13 +1,17 @@
 import { randomBytes } from 'node:crypto'
+import type { CookieRecord } from '../../../shared/types'
 import { CookieJar } from '../../utils/cookie-jar'
 import { qrStart } from '../../utils/chaoxing'
 import { ensureSession, touchSession } from '../../utils/session'
 
 export default defineEventHandler(async (event) => {
   const session = ensureSession(event)
-  const jar = new CookieJar(session.cookies)
+  // 发起新一轮扫码登录时使用干净的 CookieJar，避免残留的 Chaoxing Cookie 触发登录页重定向循环
+  const freshCookies: CookieRecord[] = []
+  const jar = new CookieJar(freshCookies)
   try {
     const started = await qrStart(jar)
+    session.cookies.splice(0, session.cookies.length, ...freshCookies)
     session.qr = {
       key: randomBytes(8).toString('hex'),
       uuid: started.uuid,

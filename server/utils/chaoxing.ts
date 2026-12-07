@@ -114,24 +114,41 @@ export interface QrStartResult {
   image: string
 }
 
+const LOGIN_REFERER = `${PASSPORT}/login?fid=&newversion=true`
+
 export async function qrStart(jar: CookieJar): Promise<QrStartResult> {
-  const pageUrl = `${PASSPORT}/login?fid=&newversion=true&refer=${encodeURIComponent(`${WWW}/`)}`
-  const page = await fetchWithJar(jar, pageUrl, { ua: DESKTOP_UA })
-  if (page.status !== 200) {
-    throw new Error(`二维码登录页返回 ${page.status}`)
+  // 优先直接走官方 /refreshQRCode 接口：直接签发 uuid/enc 与 JSESSIONID/route，
+  // 避免访问带 refer 的 /login HTML 页面在服务器环境触发 302 重定向循环。
+  let primaryError: Error | null = null
+  try {
+    return await qrRefresh(jar)
+  } catch (err) {
+    primaryError = err instanceof Error ? err : new Error(String(err))
   }
-  const uuid = parseHidden(page.text, 'uuid')
-  const enc = parseHidden(page.text, 'enc')
-  if (!uuid || !enc) {
-    throw new Error('二维码登录页里没找到 uuid / enc，可能需要验证码或接口已变更。')
+
+  // 兜底：请求不带 refer 的精简登录页提取隐藏字段 uuid / enc
+  try {
+    const page = await fetchWithJar(jar, LOGIN_REFERER, { ua: DESKTOP_UA })
+    if (page.status !== 200) {
+      throw new Error(`二维码登录页返回 ${page.status}`)
+    }
+    const uuid = parseHidden(page.text, 'uuid')
+    const enc = parseHidden(page.text, 'enc')
+    if (!uuid || !enc) {
+      throw new Error('二维码登录页里没找到 uuid / enc，可能需要验证码或接口已变更。')
+    }
+    const image = await fetchQrImage(jar, uuid)
+    return { uuid, enc, image }
+  } catch (fallbackErr) {
+    const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+    throw new Error(`${primaryError.message}；兜底登录页也失败：${fallbackMsg}`)
   }
-  const image = await fetchQrImage(jar, uuid)
-  return { uuid, enc, image }
 }
 
 export async function fetchQrImage(jar: CookieJar, uuid: string): Promise<string> {
   const res = await fetchWithJar(jar, `${PASSPORT}/createqr?uuid=${encodeURIComponent(uuid)}&fid=-1`, {
     ua: DESKTOP_UA,
+    referer: LOGIN_REFERER,
     headers: { accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
   })
   const type = res.headers.get('content-type') ?? 'image/jpeg'
@@ -147,12 +164,17 @@ export interface QrRefreshResult {
   image: string
 }
 
-/** 二维码失效后重新申请（对应页面的 refreshQRCode） */
+/** 申请/刷新二维码（对应页面的 refreshQRCode） */
 export async function qrRefresh(jar: CookieJar): Promise<QrRefreshResult> {
   const res = await fetchWithJar(jar, `${PASSPORT}/refreshQRCode`, {
     method: 'POST',
     ua: DESKTOP_UA,
-    headers: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json, text/javascript, */*; q=0.01' },
+    referer: LOGIN_REFERER,
+    headers: {
+      origin: PASSPORT,
+      'x-requested-with': 'XMLHttpRequest',
+      accept: 'application/json, text/javascript, */*; q=0.01',
+    },
   })
   let data: { uuid?: string; enc?: string } | null = null
   try {
@@ -160,7 +182,9 @@ export async function qrRefresh(jar: CookieJar): Promise<QrRefreshResult> {
   } catch {
     data = null
   }
-  if (!data?.uuid || !data.enc) throw new Error('二维码刷新失败')
+  if (!data?.uuid || !data.enc) {
+    throw new Error(`二维码申请接口返回异常（HTTP ${res.status}）`)
+  }
   const image = await fetchQrImage(jar, data.uuid)
   return { uuid: data.uuid, enc: data.enc, image }
 }
@@ -176,7 +200,9 @@ export async function qrPoll(jar: CookieJar, uuid: string, enc: string): Promise
   const res = await fetchWithJar(jar, `${PASSPORT}/getauthstatus/v2`, {
     method: 'POST',
     ua: DESKTOP_UA,
+    referer: LOGIN_REFERER,
     headers: {
+      origin: PASSPORT,
       'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
       'x-requested-with': 'XMLHttpRequest',
       accept: 'application/json, text/javascript, */*; q=0.01',

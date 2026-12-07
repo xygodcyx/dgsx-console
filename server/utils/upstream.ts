@@ -28,16 +28,19 @@ export async function fetchWithJar(jar: CookieJar, input: string, options: Fetch
   let current = input
   let method = options.method?.toUpperCase() ?? 'GET'
   let body = options.body
+  let referer = options.referer
+  const extraHeaders: Record<string, string> = { ...(options.headers ?? {}) }
   const maxRedirects = options.maxRedirects ?? 10
+  const trail: string[] = [input]
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const headers: Record<string, string> = {
       'user-agent': options.ua ?? MOBILE_UA,
       accept: 'text/html,application/xhtml+xml,application/json;q=0.9,image/*,*/*;q=0.8',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      ...(options.headers ?? {}),
+      ...extraHeaders,
     }
-    if (options.referer && !headers.referer) headers.referer = options.referer
+    if (referer && !headers.referer) headers.referer = referer
     const cookie = jar.headerFor(current)
     if (cookie) headers.cookie = cookie
 
@@ -53,10 +56,17 @@ export async function fetchWithJar(jar: CookieJar, input: string, options: Fetch
     const location = res.headers.get('location')
     if (location && [301, 302, 303, 307, 308].includes(res.status)) {
       const next = new URL(location, current).toString()
+      trail.push(`${res.status} -> ${next}`)
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && method !== 'GET')) {
         method = 'GET'
         body = undefined
+        for (const k of Object.keys(extraHeaders)) {
+          if (k.toLowerCase() === 'content-type' || k.toLowerCase() === 'content-length') {
+            delete extraHeaders[k]
+          }
+        }
       }
+      referer = current
       current = next
       continue
     }
@@ -65,7 +75,9 @@ export async function fetchWithJar(jar: CookieJar, input: string, options: Fetch
     return { status: res.status, headers: res.headers, url: current, text: buffer.toString('utf8'), buffer }
   }
 
-  throw new Error(`重定向次数过多：${input}`)
+  console.warn('[upstream] redirect loop:', trail.join(' | '))
+  const summary = trail.slice(0, 5).join(' -> ')
+  throw new Error(`重定向次数过多：${summary}`)
 }
 
 export function formBody(fields: Record<string, string | number | undefined | null>): string {
