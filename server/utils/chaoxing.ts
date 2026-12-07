@@ -90,12 +90,13 @@ export async function fetchUserInfo(jar: CookieJar): Promise<ChaoxingUser> {
   } catch {
     data = null
   }
-  if (!data || data.code !== 1 || !data.data) {
-    throw new Error('登录状态校验失败：无法读取用户信息')
+  const raw = data?.data
+  const uid = raw?.uid !== undefined && raw?.uid !== null ? String(raw.uid).trim() : ''
+  if (!data || data.code !== 1 || !raw || !uid) {
+    throw new Error('登录状态校验失败：Cookie 无效或已过期，无法读取用户信息')
   }
-  const raw = data.data
   return {
-    uid: String(raw.uid ?? ''),
+    uid,
     uname: String(raw.uname ?? ''),
     fid: String(raw.fid ?? ''),
     realname: String(raw.realname ?? ''),

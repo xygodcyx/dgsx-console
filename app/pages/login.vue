@@ -3,13 +3,16 @@ import type { DgsxState, MeResponse } from '../../shared/types'
 
 useHead({ title: '登录 · 实习签到控制台' })
 
-const mode = ref<'password' | 'qr'>('password')
+const mode = ref<'password' | 'qr' | 'cookie'>('password')
 const uname = ref('')
 const password = ref('')
+const cookieInput = ref('')
 const showPassword = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+
+const isPassportBlocked = computed(() => /403|passport403|风控拦截/.test(`${error.value} ${qr.message}`))
 
 const qr = reactive({
   key: '',
@@ -41,13 +44,39 @@ function stopPoll() {
   polling = false
 }
 
-function switchMode(next: 'password' | 'qr') {
+function switchMode(next: 'password' | 'qr' | 'cookie') {
   if (mode.value === next) return
   mode.value = next
   error.value = ''
   notice.value = ''
   stopPoll()
   if (next === 'qr' && !qr.image) void startQr()
+}
+
+async function loginWithCookie() {
+  if (busy.value) return
+  error.value = ''
+  if (!cookieInput.value.trim()) {
+    error.value = '请先粘贴超星 Cookie（或 Copy as cURL / Cookie-Editor JSON）'
+    return
+  }
+  busy.value = true
+  try {
+    const res = await $fetch<{ ok: boolean; message?: string; dgsx?: DgsxState }>('/api/auth/cookie', {
+      method: 'POST',
+      body: { cookie: cookieInput.value.trim() },
+    })
+    if (!res.ok) {
+      error.value = res.message ?? 'Cookie 校验失败'
+      return
+    }
+    notice.value = 'Cookie 验证通过，正在进入工作台…'
+    await navigateTo('/dashboard')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Cookie 登录请求失败'
+  } finally {
+    busy.value = false
+  }
 }
 
 async function login() {
@@ -218,12 +247,23 @@ async function pollQr() {
             <button type="button" role="tab" :aria-selected="mode === 'qr'" :class="{ active: mode === 'qr' }" @click="switchMode('qr')">
               扫码登录
             </button>
+            <button type="button" role="tab" :aria-selected="mode === 'cookie'" :class="{ active: mode === 'cookie' }" @click="switchMode('cookie')">
+              Cookie 导入
+            </button>
           </div>
         </div>
 
         <div v-if="error" class="banner banner-error" style="margin-bottom: 14px">
           <span class="banner-content">{{ error }}</span>
           <button type="button" class="banner-close" aria-label="关闭提示" @click="error = ''">×</button>
+        </div>
+        <div v-if="isPassportBlocked && mode !== 'cookie'" class="banner banner-warn" style="margin-bottom: 14px">
+          <span class="banner-content">
+            当前服务器 IP 被超星登录网关（passport2）拦截，但业务域可正常访问。
+            <button type="button" class="btn btn-sm" style="margin-top: 8px" @click="switchMode('cookie')">
+              改用 Cookie 导入登录 →
+            </button>
+          </span>
         </div>
         <div v-if="notice" class="banner banner-ok" style="margin-bottom: 14px">
           <span class="banner-content">{{ notice }}</span>
@@ -284,7 +324,7 @@ async function pollQr() {
           </p>
         </form>
 
-        <div v-else class="stack">
+        <div v-else-if="mode === 'qr'" class="stack">
           <div class="qr-wrap">
             <div v-if="qr.image" class="qr-frame">
               <img :src="qr.image" alt="学习通登录二维码" />
@@ -322,6 +362,42 @@ async function pollQr() {
             二维码由官方 passport 服务端签发，扫码后请在学习通 App 中确认登录。
           </p>
         </div>
+
+        <form v-else class="stack" @submit.prevent="loginWithCookie">
+          <div class="field">
+            <label for="cookie-import">超星 Cookie / Copy as cURL / JSON</label>
+            <textarea
+              id="cookie-import"
+              v-model="cookieInput"
+              class="textarea mono"
+              rows="5"
+              placeholder="直接粘贴浏览器 F12「复制为 cURL」、Request Headers 中的完整 Cookie，或 Cookie-Editor 导出的 JSON…"
+            />
+          </div>
+
+          <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="busy">
+            <span v-if="busy" class="spinner" />
+            {{ busy ? '正在校验登录态…' : '导入 Cookie 并进入工作台' }}
+          </button>
+
+          <div
+            class="stack-sm"
+            style="padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-soft); font-size: 12px; color: var(--text-2)"
+          >
+            <div style="font-weight: 650; color: var(--text)">如何获取完整 Cookie（推荐，10 秒搞定）</div>
+            <div>
+              1. 在本地电脑浏览器打开
+              <a href="https://www.chaoxing.com/" target="_blank" rel="noopener noreferrer">www.chaoxing.com</a>
+              并登录学习通。
+            </div>
+            <div>
+              2. 按 <code>F12</code> 打开开发者工具 → 切到 <code>Network</code>（网络）→ 刷新页面，点击 <code>user-info</code>（或任意 <code>www.chaoxing.com</code> 请求）。
+            </div>
+            <div>
+              3. 右键该请求 → <strong>Copy → Copy as cURL (bash)</strong>，直接整段粘贴到上方即可（会自动提取包含 <code>HttpOnly</code> 在内的完整 Cookie，跳过被封的登录网关）。
+            </div>
+          </div>
+        </form>
       </section>
     </main>
   </div>
