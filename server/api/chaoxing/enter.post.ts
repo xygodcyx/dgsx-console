@@ -1,7 +1,7 @@
 import type { DgsxState } from '../../../shared/types'
 import { CookieJar } from '../../utils/cookie-jar'
 import { dgsxBase, enterDgsx, probeDgsx, DgsxLoginError } from '../../utils/dgsx'
-import { MOBILE_UA, fetchWithJar } from '../../utils/upstream'
+import { MOBILE_UA, extractClientIp, fetchWithJar } from '../../utils/upstream'
 import { ensureSession, touchSession } from '../../utils/session'
 
 interface EnterBody {
@@ -14,7 +14,9 @@ export default defineEventHandler(async (event) => {
     return { ok: false, message: '请先登录学习通账号' }
   }
   const body = await readBody<EnterBody>(event).catch(() => null)
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const jar = new CookieJar(session.cookies, clientIp)
 
   try {
     if (body?.entryUrl) {
@@ -22,7 +24,7 @@ export default defineEventHandler(async (event) => {
       if (!/^https:\/\/[\w.-]+\.chaoxing\.com\//.test(url)) {
         return { ok: false, message: '入口链接需要是 *.chaoxing.com 的网址' }
       }
-      const res = await fetchWithJar(jar, url, { ua: MOBILE_UA })
+      const res = await fetchWithJar(jar, url, { ua: MOBILE_UA, kind: 'document', referer: 'https://v1.chaoxing.com/' })
       const base = new URL(res.url).origin
       const probe = await probeDgsx(jar, base)
       const dgsx: DgsxState = {

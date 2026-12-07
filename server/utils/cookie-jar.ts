@@ -88,9 +88,12 @@ function pathMatches(reqPath: string, cookiePath: string): boolean {
  */
 export class CookieJar {
   cookies: CookieRecord[]
+  /** 可选：关联浏览器公网 IPv4，供 upstream 透传请求来源 */
+  clientIp?: string
 
-  constructor(cookies: CookieRecord[] = []) {
+  constructor(cookies: CookieRecord[] = [], clientIp?: string) {
     this.cookies = cookies
+    this.clientIp = clientIp
   }
 
   absorb(headers: Headers, url: string): void {

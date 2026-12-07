@@ -35,7 +35,11 @@ export interface HomeApp {
 
 /** 读取「学习通 → 应用中心」的首页，解析所有可启动的应用卡片 */
 export async function fetchHomeApps(jar: CookieJar, fid: string): Promise<{ ok: boolean; apps: HomeApp[]; detail: string }> {
-  const res = await fetchWithJar(jar, `${HOME_HOST}/mobile/homePage?fid=${fid}`, { ua: MOBILE_UA })
+  const res = await fetchWithJar(jar, `${HOME_HOST}/mobile/homePage?fid=${fid}`, {
+    ua: MOBILE_UA,
+    kind: 'document',
+    referer: 'https://www.chaoxing.com/',
+  })
   if (res.status !== 200) {
     return { ok: false, apps: [], detail: `homePage HTTP ${res.status}` }
   }
@@ -68,14 +72,15 @@ interface TallyInfo {
   uname?: string
 }
 
-async function postJson<T>(jar: CookieJar, url: string, body: Record<string, string>): Promise<T | null> {
+async function postJson<T>(jar: CookieJar, url: string, body: Record<string, string>, referer?: string): Promise<T | null> {
   const res = await fetchWithJar(jar, url, {
     method: 'POST',
     ua: MOBILE_UA,
+    kind: 'xhr',
+    origin: new URL(url).origin,
+    referer,
     headers: {
       'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'application/json, text/javascript, */*; q=0.01',
     },
     body: formBody(body),
   })
@@ -86,10 +91,11 @@ async function postJson<T>(jar: CookieJar, url: string, body: Record<string, str
   }
 }
 
-async function getJson<T>(jar: CookieJar, url: string): Promise<T | null> {
+async function getJson<T>(jar: CookieJar, url: string, referer?: string): Promise<T | null> {
   const res = await fetchWithJar(jar, url, {
     ua: MOBILE_UA,
-    headers: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json, text/javascript, */*; q=0.01' },
+    kind: 'xhr',
+    referer,
   })
   try {
     return JSON.parse(res.text) as T
@@ -104,10 +110,16 @@ export async function launchHomeApp(
   app: HomeApp,
   fid: string,
 ): Promise<{ ok: boolean; detail: string; finalUrl?: string; host?: string }> {
-  const tally = await postJson<TallyInfo>(jar, `${HOME_HOST}/mobile/getTallyInfo`, {
-    id: app.appId,
-    mAppId: app.mAppId,
-  })
+  const homeReferer = `${HOME_HOST}/mobile/homePage?fid=${fid}`
+  const tally = await postJson<TallyInfo>(
+    jar,
+    `${HOME_HOST}/mobile/getTallyInfo`,
+    {
+      id: app.appId,
+      mAppId: app.mAppId,
+    },
+    homeReferer,
+  )
   if (!tally?.status) {
     return { ok: false, detail: `getTallyInfo 未返回有效票据（${app.name || app.appId}）` }
   }
@@ -124,6 +136,7 @@ export async function launchHomeApp(
   const info = await getJson<{ status?: boolean; url?: string; info?: { openAddr?: string; name?: string } }>(
     jar,
     `${HOME_HOST}/mobileSet/getAppInfo?${query.toString()}`,
+    homeReferer,
   )
   if (!info?.status) {
     return { ok: false, detail: `getAppInfo 拒绝了请求（${app.name || app.appId}）` }
@@ -134,7 +147,7 @@ export async function launchHomeApp(
     return { ok: false, detail: 'getAppInfo 没有返回可用的启动地址' }
   }
 
-  const res = await fetchWithJar(jar, launchUrl, { ua: MOBILE_UA })
+  const res = await fetchWithJar(jar, launchUrl, { ua: MOBILE_UA, kind: 'document', referer: homeReferer })
   const finalUrl = res.url
   return {
     ok: true,
@@ -153,7 +166,11 @@ export interface ProbeResult {
 
 /** 探测某台 dgsx 主机上是否已有有效会话 */
 export async function probeDgsx(jar: CookieJar, baseUrl: string): Promise<ProbeResult> {
-  const res = await fetchWithJar(jar, `${baseUrl}/dgsx/mobile/myapply`, { ua: MOBILE_UA })
+  const res = await fetchWithJar(jar, `${baseUrl}/dgsx/mobile/myapply`, {
+    ua: MOBILE_UA,
+    kind: 'document',
+    referer: `${baseUrl}/`,
+  })
   const html = res.text
   if (res.status !== 200) return { kind: 'other', html, url: res.url, detail: `HTTP ${res.status}` }
   if (isLoginWall(html)) return { kind: 'login', html, url: res.url, detail: '要求登录' }
@@ -243,7 +260,11 @@ export function parseMenus(html: string): ClockinMenu[] {
 }
 
 export async function fetchClockinMenus(jar: CookieJar, baseUrl: string): Promise<ClockinMenu[]> {
-  const res = await fetchWithJar(jar, `${baseUrl}/dgsx/mobile/myapply`, { ua: MOBILE_UA })
+  const res = await fetchWithJar(jar, `${baseUrl}/dgsx/mobile/myapply`, {
+    ua: MOBILE_UA,
+    kind: 'document',
+    referer: `${baseUrl}/`,
+  })
   if (isLoginWall(res.text)) throw new DgsxLoginError()
   return parseMenus(res.text)
 }
@@ -293,6 +314,8 @@ export function parseClockinFields(html: string, pcid: string): ClockinFields {
 export async function fetchClockinFields(jar: CookieJar, baseUrl: string, pcid: string): Promise<ClockinFields> {
   const res = await fetchWithJar(jar, `${baseUrl}/mobile/clockin/show?pcid=${encodeURIComponent(pcid)}`, {
     ua: MOBILE_UA,
+    kind: 'document',
+    referer: `${baseUrl}/dgsx/mobile/myapply`,
   })
   if (isLoginWall(res.text)) throw new DgsxLoginError()
   return parseClockinFields(res.text, pcid)
@@ -363,11 +386,11 @@ export async function submitClockin(
   const res = await fetchWithJar(jar, `${baseUrl}${url}`, {
     method: 'POST',
     ua: MOBILE_UA,
+    kind: 'xhr',
+    origin: baseUrl,
     referer: `${baseUrl}/mobile/clockin/show?pcid=${payload.pcid}`,
     headers: {
       'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'application/json, text/javascript, */*; q=0.01',
     },
     body,
   })

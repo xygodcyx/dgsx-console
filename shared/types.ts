@@ -54,6 +54,8 @@ export interface SessionRecord {
   createdAt: number
   updatedAt: number
   cookies: CookieRecord[]
+  /** 首次登录/访问时的浏览器公网 IPv4，用于透传给上游请求 */
+  clientIp?: string
   user?: ChaoxingUser
   dgsx?: DgsxState
   qr?: QrState

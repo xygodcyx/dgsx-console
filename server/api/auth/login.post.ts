@@ -1,8 +1,9 @@
-import type { DgsxState } from '../../../shared/types'
+import type { CookieRecord, DgsxState } from '../../../shared/types'
 import { CookieJar } from '../../utils/cookie-jar'
 import { fetchUserInfo, passportLoginPassword } from '../../utils/chaoxing'
 import { enterDgsx } from '../../utils/dgsx'
 import { ensureSession, touchSession } from '../../utils/session'
+import { extractClientIp } from '../../utils/upstream'
 
 interface LoginBody {
   uname?: string
@@ -18,12 +19,21 @@ export default defineEventHandler(async (event) => {
   }
 
   const session = ensureSession(event)
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const freshCookies: CookieRecord[] = []
+  const jar = new CookieJar(freshCookies, clientIp)
 
   try {
     const login = await passportLoginPassword(jar, uname, password)
+    if (!login.ok) {
+      touchSession(session)
+      return { ok: false, message: login.message ?? '登录失败' }
+    }
+    session.cookies.splice(0, session.cookies.length, ...freshCookies)
+    // 后续 fetchUserInfo / enterDgsx 写入的新 Cookie 直接同步回 session.cookies
+    jar.cookies = session.cookies
     touchSession(session)
-    if (!login.ok) return { ok: false, message: login.message ?? '登录失败' }
     if (login.containTwoFactorLogin) {
       return { ok: false, message: '这个账号开启了双因子登录，请改用二维码扫码登录。' }
     }

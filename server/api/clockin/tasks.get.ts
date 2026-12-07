@@ -1,6 +1,7 @@
 import { CookieJar } from '../../utils/cookie-jar'
 import { DgsxLoginError, dgsxBase, fetchClockinMenus } from '../../utils/dgsx'
 import { sessionFromEvent, touchSession } from '../../utils/session'
+import { extractClientIp } from '../../utils/upstream'
 
 export default defineEventHandler(async (event) => {
   const session = sessionFromEvent(event)
@@ -11,7 +12,9 @@ export default defineEventHandler(async (event) => {
     return { ok: false, code: 'DGSX', message: session.dgsx?.lastError ?? '还没有进入实习系统', dgsx: session.dgsx }
   }
 
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const jar = new CookieJar(session.cookies, clientIp)
   const baseUrl = session.dgsx.baseUrl ?? dgsxBase(session.user.fid)
 
   try {

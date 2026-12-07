@@ -142,7 +142,7 @@ async function runOne(account: AccountRecord, date: string, _minutes: number): P
   }
 
   const baseUrl = session.dgsx?.baseUrl || dgsxBase(account.fid)
-  const jar = new CookieJar(session.cookies)
+  const jar = new CookieJar(session.cookies, session.clientIp)
 
   try {
     let pcid = account.settings.pcid

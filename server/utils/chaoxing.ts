@@ -1,8 +1,8 @@
 import * as cheerio from 'cheerio'
 import type { ChaoxingUser } from '../../shared/types'
 import { encryptByAES } from './crypto'
-import { DESKTOP_UA, fetchWithJar, formBody } from './upstream'
-import type { CookieJar } from './cookie-jar'
+import { DESKTOP_UA, UpstreamBlockedError, fetchWithJar, formBody } from './upstream'
+import { CookieJar } from './cookie-jar'
 
 const PASSPORT = 'https://passport2.chaoxing.com'
 const WWW = 'https://www.chaoxing.com'
@@ -37,11 +37,11 @@ export async function passportLoginPassword(
   const res = await fetchWithJar(jar, `${PASSPORT}/fanyalogin`, {
     method: 'POST',
     ua: DESKTOP_UA,
+    kind: 'xhr',
+    origin: PASSPORT,
     referer: `${PASSPORT}/login?fid=&newversion=true&refer=${encodeURIComponent(`${WWW}/`)}`,
     headers: {
       'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'application/json, text/javascript, */*; q=0.01',
     },
     body,
   })
@@ -81,7 +81,8 @@ export async function passportLoginPassword(
 export async function fetchUserInfo(jar: CookieJar): Promise<ChaoxingUser> {
   const res = await fetchWithJar(jar, `${WWW}/engine2/header/user-info`, {
     ua: DESKTOP_UA,
-    headers: { accept: 'application/json, text/javascript, */*; q=0.01', 'x-requested-with': 'XMLHttpRequest' },
+    kind: 'xhr',
+    referer: `${WWW}/`,
   })
   let data: { code?: number; data?: Record<string, unknown> } | null = null
   try {
@@ -117,39 +118,54 @@ export interface QrStartResult {
 const LOGIN_REFERER = `${PASSPORT}/login?fid=&newversion=true`
 
 export async function qrStart(jar: CookieJar): Promise<QrStartResult> {
-  // 优先直接走官方 /refreshQRCode 接口：直接签发 uuid/enc 与 JSESSIONID/route，
-  // 避免访问带 refer 的 /login HTML 页面在服务器环境触发 302 重定向循环。
+  // 优先按真实浏览器路径访问登录页（带 www.chaoxing.com 来源与完整导航头），
+  // 先建立 JSESSIONID/route 会话并提取页面内置的 uuid / enc。
   let primaryError: Error | null = null
+  const pageJar = new CookieJar([], jar.clientIp)
   try {
-    return await qrRefresh(jar)
-  } catch (err) {
-    primaryError = err instanceof Error ? err : new Error(String(err))
-  }
-
-  // 兜底：请求不带 refer 的精简登录页提取隐藏字段 uuid / enc
-  try {
-    const page = await fetchWithJar(jar, LOGIN_REFERER, { ua: DESKTOP_UA })
+    const page = await fetchWithJar(pageJar, LOGIN_REFERER, {
+      ua: DESKTOP_UA,
+      kind: 'document',
+      referer: `${WWW}/`,
+    })
     if (page.status !== 200) {
       throw new Error(`二维码登录页返回 ${page.status}`)
     }
     const uuid = parseHidden(page.text, 'uuid')
     const enc = parseHidden(page.text, 'enc')
-    if (!uuid || !enc) {
-      throw new Error('二维码登录页里没找到 uuid / enc，可能需要验证码或接口已变更。')
+    if (uuid && enc) {
+      const image = await fetchQrImage(pageJar, uuid)
+      jar.cookies.splice(0, jar.cookies.length, ...pageJar.cookies)
+      return { uuid, enc, image }
     }
-    const image = await fetchQrImage(jar, uuid)
-    return { uuid, enc, image }
+    // 登录页 200 但未解析到隐藏字段时，携带刚建立的会话 Cookie 调 /refreshQRCode
+    const refreshed = await qrRefresh(pageJar)
+    jar.cookies.splice(0, jar.cookies.length, ...pageJar.cookies)
+    return refreshed
+  } catch (err) {
+    primaryError = err instanceof Error ? err : new Error(String(err))
+  }
+
+  // 兜底：使用干净 CookieJar 直接请求 /refreshQRCode，避免上一步异常响应污染 Cookie
+  const fallbackJar = new CookieJar([], jar.clientIp)
+  try {
+    const refreshed = await qrRefresh(fallbackJar)
+    jar.cookies.splice(0, jar.cookies.length, ...fallbackJar.cookies)
+    return refreshed
   } catch (fallbackErr) {
+    if (primaryError instanceof UpstreamBlockedError && fallbackErr instanceof UpstreamBlockedError) {
+      throw primaryError
+    }
     const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
-    throw new Error(`${primaryError.message}；兜底登录页也失败：${fallbackMsg}`)
+    throw new Error(`${primaryError.message}；兜底接口也失败：${fallbackMsg}`)
   }
 }
 
 export async function fetchQrImage(jar: CookieJar, uuid: string): Promise<string> {
   const res = await fetchWithJar(jar, `${PASSPORT}/createqr?uuid=${encodeURIComponent(uuid)}&fid=-1`, {
     ua: DESKTOP_UA,
+    kind: 'image',
     referer: LOGIN_REFERER,
-    headers: { accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
   })
   const type = res.headers.get('content-type') ?? 'image/jpeg'
   if (!type.startsWith('image/')) {
@@ -169,12 +185,9 @@ export async function qrRefresh(jar: CookieJar): Promise<QrRefreshResult> {
   const res = await fetchWithJar(jar, `${PASSPORT}/refreshQRCode`, {
     method: 'POST',
     ua: DESKTOP_UA,
+    kind: 'xhr',
+    origin: PASSPORT,
     referer: LOGIN_REFERER,
-    headers: {
-      origin: PASSPORT,
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'application/json, text/javascript, */*; q=0.01',
-    },
   })
   let data: { uuid?: string; enc?: string } | null = null
   try {
@@ -200,12 +213,11 @@ export async function qrPoll(jar: CookieJar, uuid: string, enc: string): Promise
   const res = await fetchWithJar(jar, `${PASSPORT}/getauthstatus/v2`, {
     method: 'POST',
     ua: DESKTOP_UA,
+    kind: 'xhr',
+    origin: PASSPORT,
     referer: LOGIN_REFERER,
     headers: {
-      origin: PASSPORT,
       'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'x-requested-with': 'XMLHttpRequest',
-      accept: 'application/json, text/javascript, */*; q=0.01',
     },
     body: formBody({ enc, uuid, doubleFactorLogin: '0', forbidotherlogin: '0' }),
   })

@@ -4,6 +4,7 @@ import { CookieJar } from '../../utils/cookie-jar'
 import { DgsxLoginError, dgsxBase, fetchClockinFields } from '../../utils/dgsx'
 import { reverseAddress } from '../../utils/geo-proxy'
 import { sessionFromEvent, touchSession } from '../../utils/session'
+import { extractClientIp } from '../../utils/upstream'
 
 interface Body {
   pcid?: string
@@ -19,7 +20,9 @@ export default defineEventHandler(async (event) => {
   const pcid = String(body?.pcid ?? '').trim()
   if (!pcid) return { ok: false, message: '缺少 pcid' }
 
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const jar = new CookieJar(session.cookies, clientIp)
   const baseUrl = session.dgsx.baseUrl ?? dgsxBase(session.user.fid)
 
   try {

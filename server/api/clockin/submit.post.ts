@@ -4,6 +4,7 @@ import { armAfterManualSuccess, ensureAccount } from '../../utils/accounts'
 import { CookieJar } from '../../utils/cookie-jar'
 import { DgsxLoginError, buildClockinForm, dgsxBase, fetchClockinFields, submitClockin } from '../../utils/dgsx'
 import { sessionFromEvent, touchSession } from '../../utils/session'
+import { extractClientIp } from '../../utils/upstream'
 import { sendSigninMail } from '../../utils/mailer'
 
 interface SubmitBody {
@@ -43,7 +44,9 @@ export default defineEventHandler(async (event) => {
   if (lng < -180 || lng > 180 || lat < -90 || lat > 90) return { ok: false, message: '经纬度超出范围' }
   if (!address) return { ok: false, message: '请填写签到地址' }
 
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const jar = new CookieJar(session.cookies, clientIp)
   const baseUrl = session.dgsx.baseUrl ?? dgsxBase(session.user.fid)
 
   try {

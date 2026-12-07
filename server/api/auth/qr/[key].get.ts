@@ -2,6 +2,7 @@ import { CookieJar } from '../../../utils/cookie-jar'
 import { fetchUserInfo, qrPoll, qrRefresh } from '../../../utils/chaoxing'
 import { enterDgsx } from '../../../utils/dgsx'
 import { sessionFromEvent, touchSession } from '../../../utils/session'
+import { extractClientIp } from '../../../utils/upstream'
 import type { DgsxState } from '../../../../shared/types'
 
 export default defineEventHandler(async (event) => {
@@ -16,7 +17,9 @@ export default defineEventHandler(async (event) => {
     return { status: 'expired', message: '二维码已超时，请重新获取' }
   }
 
-  const jar = new CookieJar(session.cookies)
+  const clientIp = extractClientIp(event) ?? session.clientIp
+  if (clientIp) session.clientIp = clientIp
+  const jar = new CookieJar(session.cookies, clientIp)
   try {
     const result = await qrPoll(jar, session.qr.uuid, session.qr.enc)
 
