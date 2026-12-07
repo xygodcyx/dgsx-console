@@ -13,6 +13,11 @@ export default defineNuxtConfig({
         { name: 'theme-color', content: '#f3f2ee' },
         { name: 'description', content: '超星实习签到管理台（个人使用）' },
       ],
+      link: [
+        { rel: 'icon', href: '/favicon.ico', sizes: '32x32' },
+        { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+        { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' },
+      ],
     },
   },
   nitro: {

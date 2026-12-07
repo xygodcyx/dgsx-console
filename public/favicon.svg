@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#109b77" />
+      <stop offset="100%" stop-color="#0a785b" />
+    </linearGradient>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#36e0b3" />
+      <stop offset="100%" stop-color="#1ec297" />
+    </linearGradient>
+    <linearGradient id="rim-light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    </linearGradient>
+    <style>
+      .tile { fill: url(#bg-light); }
+      .rim { stroke: url(#rim-light); }
+      .pin { fill: #ffffff; }
+      .check { stroke: #0c8566; }
+      @media (prefers-color-scheme: dark) {
+        .tile { fill: url(#bg-dark); }
+        .pin { fill: #051c15; }
+        .check { stroke: #2bd4a7; }
+      }
+    </style>
+  </defs>
+  <rect class="tile" width="64" height="64" rx="16" />
+  <rect class="rim" x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" fill="none" stroke-width="1.5" />
+  <path
+    class="pin"
+    d="M32 9C22.34 9 14.5 16.84 14.5 26.5C14.5 36.2 25.2 46.4 30.3 53.4C31.15 54.55 32.85 54.55 33.7 53.4C38.8 46.4 49.5 36.2 49.5 26.5C49.5 16.84 41.66 9 32 9Z"
+  />
+  <path
+    class="check"
+    d="M24 26.8L29.6 32.4L40.5 21.3"
+    fill="none"
+    stroke-width="5.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
